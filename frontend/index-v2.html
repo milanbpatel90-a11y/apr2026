@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PD Measurement Replica</title>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+
+<body>
+    <!-- Main Container -->
+    <div id="app">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-content">
+                <h1 class="logo">GO GlassOn</h1>
+            </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <main class="main-content">
+            <div class="content-wrapper">
+                <!-- Background placeholder -->
+                <div class="background-placeholder">
+                    <div class="placeholder-text">Camera view will appear here</div>
+                </div>
+            </div>
+        </main>
+
+        <!-- Gender Selection Modal -->
+        <div id="genderModal" class="modal active">
+            <div class="modal-overlay"></div>
+            <div class="modal-container">
+                <div class="modal-header">
+                    <div class="modal-header-image">
+                        <div class="geometric-design">
+                            <div class="triangle-gray"></div>
+                            <div class="triangle-brown"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-body">
+                    <h2 class="modal-title">What is your gender?</h2>
+
+                    <div class="gender-options">
+                        <button id="menButton" class="btn-gender">
+                            <span class="gender-icon">👨</span>
+                            <span class="gender-text">Men</span>
+                        </button>
+                        <button id="womenButton" class="btn-gender">
+                            <span class="gender-icon">👩</span>
+                            <span class="gender-text">Women</span>
+                        </button>
+                    </div>
+
+                    <div class="privacy-note">
+                        This helps us provide personalized frame recommendations based on average measurements.
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Instructions Modal -->
+        <div id="instructionsModal" class="modal hidden">
+            <div class="modal-overlay"></div>
+            <div class="modal-container">
+                <div class="modal-header">
+                    <div class="modal-header-image">
+                        <div class="geometric-design">
+                            <div class="triangle-gray"></div>
+                            <div class="triangle-brown"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-body">
+                    <h2 class="modal-title">Before getting started:</h2>
+
+                    <div class="instructions-list">
+                        <div class="instruction-item">
+                            <span class="instruction-icon">👨</span>
+                            <span class="instruction-text">Take off your glasses and your hat.</span>
+                        </div>
+
+                        <div class="instruction-item">
+                            <span class="instruction-icon">🌞</span>
+                            <span class="instruction-text">Stay in a well-lit space.</span>
+                        </div>
+
+                        <div class="instruction-item">
+                            <span class="instruction-icon">💳</span>
+                            <span class="instruction-text">
+                                Prepare magnetic<br>
+                                <span class="card-dimensions">2.13" x 3.38" card</span><br>
+                                <span class="card-types">(Visa, Master, ATM ..)</span>
+                            </span>
+                        </div>
+                    </div>
+
+                    <div class="privacy-note">
+                        Note: Your face photo is used solely for measurement purposes and will not be stored on our
+                        site.
+                    </div>
+                </div>
+
+                <div class="modal-footer">
+                    <button id="startButton" class="btn-start">
+                        <span class="btn-text">Start</span>
+                    </button>
+
+                    <div class="already-have-pd">
+                        <a href="#" class="pd-link">Already have PD?</a>
+                    </div>
+                </div>
+
+                <button class="modal-close" id="closeModal" title="Close">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Camera View (Hidden initially) -->
+        <div id="cameraView" class="camera-view hidden">
+            <video id="video" autoplay playsinline muted></video>
+            <canvas id="canvas" style="display: none;"></canvas>
+
+            <div class="camera-overlay">
+                <div class="face-guide">
+                    <div class="face-oval"></div>
+                    <div class="card-position-guide">
+                        <div class="card-outline"></div>
+                        <span class="guide-text">Place card here</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="camera-controls">
+                <button id="captureButton" class="btn-capture" title="Capture Photo">
+                    <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
+                        <circle cx="20" cy="20" r="18" stroke="white" stroke-width="2" />
+                        <circle cx="20" cy="20" r="12" fill="white" />
+                    </svg>
+                </button>
+                <button id="cancelButton" class="btn-cancel">Cancel</button>
+            </div>
+        </div>
+
+        <!-- Loading Overlay -->
+        <div id="loadingOverlay" class="loading-overlay hidden">
+            <div class="loading-spinner"></div>
+            <div class="loading-text">Analyzing measurement...</div>
+        </div>
+
+        <!-- Result Modal -->
+        <div id="resultModal" class="modal hidden">
+            <div class="modal-overlay"></div>
+            <div class="modal-container result-container">
+                <div class="modal-body">
+                    <h2 class="result-title">Your PD Measurement</h2>
+                    <div class="pd-result">
+                        <span id="pdValue" class="pd-value">--</span>
+                        <span class="pd-unit">mm</span>
+                    </div>
+                    <div class="result-details">
+                        <p>Confidence: <span id="confidenceValue">--</span>%</p>
+                        <p>Method: Card Reference</p>
+                    </div>
+
+                    <!-- Action Options -->
+                    <div class="action-options">
+                        <button id="improveFitButton" class="btn-option">Improve Fit</button>
+                        <button id="getFaceShapeButton" class="btn-option">Get Face Shape</button>
+                        <label id="uploadImageButton" class="btn-option">
+                            Upload Image
+                            <input type="file" accept="image/*" style="display: none;">
+                        </label>
+                        <button id="addToFavoritesButton" class="btn-option">Add to Favorites</button>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button id="retakeButton" class="btn-secondary">Retake</button>
+                    <button id="saveButton" class="btn-primary">Save Measurement</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/measurement-replica.js"></script>
+</body>
+
+</html>

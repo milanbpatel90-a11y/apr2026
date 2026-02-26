@@ -12,8 +12,6 @@
  * @version 2.0.0 - Production Ready
  */
 
-import { FaceLandmarkerResult } from './FaceLandmarkerTypes.js';
-
 // MediaPipe Tasks Vision CDN
 const VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8';
 const WASM_CDN = `${VISION_CDN}/wasm`;
@@ -99,9 +97,6 @@ export class FaceLandmarkerSystem {
     this._latencySamples = [];
     this._lastFrameTime = 0;
     this._fpsSamples = [];
-    
-    // Bind methods
-    this._onResults = this._onResults.bind(this);
   }
 
   /**
@@ -170,9 +165,9 @@ export class FaceLandmarkerSystem {
       return window.visionTasks;
     }
     
-    // Try to import from CDN
+    // Try to import from CDN (package entry point)
     try {
-      const vision = await import(`${VISION_CDN}/vision.mjs`);
+      const vision = await import(VISION_CDN);
       window.visionTasks = vision;
       return vision;
     } catch (e) {
@@ -189,7 +184,7 @@ export class FaceLandmarkerSystem {
       const script = document.createElement('script');
       script.type = 'module';
       script.textContent = `
-        import * as vision from '${VISION_CDN}/vision.mjs';
+        import * as vision from '${VISION_CDN}';
         window.visionTasks = vision;
         window.dispatchEvent(new CustomEvent('visionTasksLoaded'));
       `;

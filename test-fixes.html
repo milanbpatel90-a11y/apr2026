@@ -74,6 +74,23 @@
             }
         }
 
+        // Alignment tests
+        async function testGlassesAlignment() {
+            try {
+                await import('./src/rendering/GlassesAlignmentSystem.js');
+                await import('./src/tests/GlassesAlignmentTests.js');
+                
+                if (typeof window.runGlassesAlignmentTests !== 'function') {
+                    throw new Error('runGlassesAlignmentTests not available');
+                }
+                
+                const results = await window.runGlassesAlignmentTests();
+                return { success: true, message: `Glasses alignment tests passed (${results.length} scenarios)` };
+            } catch (error) {
+                return { success: false, message: 'Glasses alignment tests failed: ' + error.message };
+            }
+        }
+
         // Run all tests
         async function runTests() {
             const results = document.getElementById('test-results');
@@ -82,7 +99,8 @@
             const tests = [
                 { name: 'Analytics Module', test: testAnalytics },
                 { name: 'EnhancedTrackingMethods Module', test: testEnhancedTracking },
-                { name: 'ProfessionalFaceTracker Module', test: testProfessionalFaceTracker }
+                { name: 'ProfessionalFaceTracker Module', test: testProfessionalFaceTracker },
+                { name: 'Glasses Alignment', test: testGlassesAlignment }
             ];
             
             for (const { name, test } of tests) {

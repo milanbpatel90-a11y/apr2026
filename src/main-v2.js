@@ -10,6 +10,9 @@
 import { WorldClassFaceTracker } from './tracking/WorldClassFaceTracker.js';
 import { GlassesAlignmentSystem } from './rendering/GlassesAlignmentSystem.js';
 
+const GLASSES_API_BASE_URL = import.meta.env.VITE_GLASSES_API_BASE_URL || '';
+const GLASSES_API_KEY = import.meta.env.VITE_GLASSES_API_KEY || '';
+
 // ============================================================
 // APPLICATION STATE
 // ============================================================
@@ -43,8 +46,77 @@ const AppState = {
   fps: 0,
   
   // Debug
-  debugMode: false
+  debugMode: false,
+  
+  userAdjustments: {
+    offsetX: 0,
+    offsetY: 0,
+    offsetZ: 0,
+    rotationX: 0,
+    rotationY: 0,
+    rotationZ: 0,
+    scale: 1
+  }
 };
+
+async function fetchGlassesFromApi() {
+  if (!GLASSES_API_BASE_URL || !GLASSES_API_KEY) {
+    return [];
+  }
+  try {
+    const response = await fetch(`${GLASSES_API_BASE_URL}/glasses`, {
+      headers: {
+        Authorization: `Bearer ${GLASSES_API_KEY}`,
+        'Content-Type': 'application/json'
+      }
+    });
+    if (!response.ok) {
+      console.warn('[APP] Glasses API request failed', response.status);
+      return [];
+    }
+    const data = await response.json();
+    if (!Array.isArray(data)) {
+      return [];
+    }
+    const frames = [];
+    data.forEach((item, index) => {
+      const id = item.id || item.sku || item.productId || `api-${index}`;
+      const modelUrl = item.modelUrl || item.model_url || item.glbUrl || item.glb_url;
+      if (!modelUrl) {
+        return;
+      }
+      const name = item.name || item.displayName || id;
+      const thumbnailUrl = item.thumbnail || item.thumbnailUrl || item.imageUrl || item.image;
+      frames.push({ id, name, modelUrl, thumbnailUrl });
+    });
+    return frames;
+  } catch (error) {
+    console.error('[APP] Glasses API error', error);
+    return [];
+  }
+}
+
+async function initializeGlassesCatalog() {
+  const frames = await fetchGlassesFromApi();
+  if (!frames.length) {
+    return;
+  }
+  frames.forEach((frame) => {
+    AppState.frameModels[frame.id] = frame.modelUrl;
+  });
+  const container = document.querySelector('.frame-selector');
+  if (!container) {
+    return;
+  }
+  frames.forEach((frame, index) => {
+    const button = document.createElement('button');
+    button.className = 'frame-btn frame-select-btn';
+    button.dataset.frameId = frame.id;
+    button.title = frame.name;
+    button.textContent = index === 0 ? '👓' : '🕶️';
+    container.appendChild(button);
+  });
+}
 
 // ============================================================
 // INITIALIZATION
@@ -57,28 +129,37 @@ async function initializeApp() {
   try {
     console.log('[APP] Initializing virtual try-on application...');
     
-    // Get DOM elements
     AppState.video = document.getElementById('user-video');
     AppState.canvas = document.getElementById('tracking-canvas');
     AppState.glassesCanvas = document.getElementById('glasses-canvas');
     AppState.loadingScreen = document.getElementById('loading-screen');
     AppState.mainContent = document.getElementById('main-content');
     
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showErrorScreen('Camera access is not supported in this browser.');
+      return;
+    }
+    
+    const testCanvas = document.createElement('canvas');
+    const gl = testCanvas.getContext('webgl2') || testCanvas.getContext('webgl');
+    if (!gl) {
+      showErrorScreen('WebGL is not available on this device.');
+      return;
+    }
+    
     updateLoadingProgress(10, 'Requesting camera access...');
     
-    // Initialize camera
     await initializeCamera();
     updateLoadingProgress(30, 'Camera ready. Loading AI models...');
     
-    // Initialize tracker
     await initializeTracker();
     updateLoadingProgress(60, 'AI models loaded. Setting up renderer...');
     
-    // Initialize alignment system
     await initializeAlignment();
     updateLoadingProgress(80, 'Loading glasses model...');
     
-    // Load default glasses model
+    await initializeGlassesCatalog();
+    
     await loadGlassesModel(AppState.currentFrameId);
     updateLoadingProgress(95, 'Finalizing...');
     
@@ -489,12 +570,82 @@ function setupEventListeners() {
   const frameButtons = document.querySelectorAll('.frame-select-btn');
   frameButtons.forEach(btn => {
     btn.addEventListener('click', (e) => {
-      const frameId = e.target.dataset.frameId;
+      const target = e.currentTarget;
+      const frameId = target.dataset.frameId;
       if (frameId) {
+        document.querySelectorAll('.frame-select-btn').forEach(b => b.classList.remove('active'));
+        target.classList.add('active');
         loadGlassesModel(frameId);
       }
     });
   });
+  
+  const posXControl = document.getElementById('control-pos-x');
+  const posYControl = document.getElementById('control-pos-y');
+  const scaleControl = document.getElementById('control-scale');
+  const rotZControl = document.getElementById('control-rot-z');
+  
+  const posXValue = document.getElementById('control-pos-x-value');
+  const posYValue = document.getElementById('control-pos-y-value');
+  const scaleValue = document.getElementById('control-scale-value');
+  const rotZValue = document.getElementById('control-rot-z-value');
+  
+  const applyAdjustments = () => {
+    if (AppState.alignment) {
+      AppState.alignment.setUserAdjustments(AppState.userAdjustments);
+    }
+  };
+  
+  if (posXControl) {
+    posXControl.addEventListener('input', (e) => {
+      const value = Number(e.target.value);
+      AppState.userAdjustments.offsetX = value;
+      if (posXValue) posXValue.textContent = value.toFixed(1);
+      applyAdjustments();
+    });
+  }
+  
+  if (posYControl) {
+    posYControl.addEventListener('input', (e) => {
+      const value = Number(e.target.value);
+      AppState.userAdjustments.offsetY = value;
+      if (posYValue) posYValue.textContent = value.toFixed(1);
+      applyAdjustments();
+    });
+  }
+  
+  if (scaleControl) {
+    scaleControl.addEventListener('input', (e) => {
+      const value = Number(e.target.value);
+      AppState.userAdjustments.scale = value;
+      if (scaleValue) scaleValue.textContent = value.toFixed(2);
+      applyAdjustments();
+    });
+  }
+  
+  if (rotZControl) {
+    rotZControl.addEventListener('input', (e) => {
+      const value = Number(e.target.value);
+      AppState.userAdjustments.rotationZ = value;
+      if (rotZValue) rotZValue.textContent = value.toFixed(1);
+      applyAdjustments();
+    });
+  }
+  
+  window.setGlassesOffsets = (params) => {
+    AppState.userAdjustments = { ...AppState.userAdjustments, ...params };
+    if (AppState.alignment) {
+      AppState.alignment.setUserAdjustments(AppState.userAdjustments);
+    }
+  };
+  
+  window.getGlassesAlignment = () => {
+    return AppState.alignment ? AppState.alignment.getAlignment() : null;
+  };
+  
+  window.getGlassesPerformanceStats = () => {
+    return AppState.alignment ? AppState.alignment.getPerformanceStats() : null;
+  };
   
   // Debug toggle
   document.addEventListener('keydown', (e) => {

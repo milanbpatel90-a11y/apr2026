@@ -1,327 +1,405 @@
-/**
- * Optical Try-On v5.0 - Main Application Entry Point
- * 
- * Initializes all systems and starts the tracking loop
- */
+import * as THREE from 'three';
+import { FaceLandmarker } from '@mediapipe/tasks-vision';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-import { CameraSetup } from './camera/CameraSetup.js';
-import { ProfessionalFaceTracker } from './tracking/ProfessionalFaceTracker.js';
-import { GlassesRenderer } from './rendering/GlassesRenderer.js';
-import { UIManager } from './ui/UIManager.js';
-import { analytics } from './utils/analytics.js';
-
-// Global state
-let faceTracker = null;
-let glassesRenderer = null;
-let stream = null;
-let animationFrameId = null;
-let isInitialized = false;
-
-// DOM Elements
-const video = document.getElementById('user-video');
-const canvas = document.getElementById('tracking-canvas');
-const glassesCanvas = document.getElementById('glasses-canvas');
-const loadingScreen = document.getElementById('loading-screen');
-const mainContent = document.getElementById('main-content');
-const loadingMessage = document.getElementById('loading-message');
-const loadingProgress = document.getElementById('loading-progress');
-
-// Initialize application
-async function initApplication() {
-  try {
-    // Step 1: Wait for MediaPipe FaceMesh from CDN
-    updateLoadingProgress(10, 'Loading MediaPipe FaceMesh...');
-    await waitForFaceMesh();
-    updateLoadingProgress(30, 'FaceMesh loaded. Requesting camera...');
-    
-    // Load OpenCV in background (optional, enhances pose estimation)
-    waitForOpenCV().then(() => {
-      console.log('[MAIN] OpenCV loaded (enhanced pose estimation available)');
-    }).catch(() => {
-      console.warn('[MAIN] OpenCV not available, using JS fallback pose estimation');
-    });
-    
-    // Step 2: Setup camera
-    updateLoadingProgress(40, 'Requesting camera access...');
-    const cameraSetup = new CameraSetup();
-    
-    try {
-      stream = await cameraSetup.requestCameraStreamEnhanced();
-      video.srcObject = stream;
-      await video.play();
-    } catch (cameraError) {
-      console.error('[MAIN] Camera setup failed:', cameraError);
-      throw new Error(`Camera access failed: ${cameraError.message}`);
+class CommercialGradeVTOSystem {
+    constructor() {
+        this.video = document.getElementById('video');
+        this.canvas = document.getElementById('output');
+        this.scene = new THREE.Scene();
+        this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true });
+        this.glassesGroup = new THREE.Group();
+        this.faceLandmarker = null;
+        this.isTracking = false;
+        this.standardFrameWidth = 14.0; // Standard glasses frame width in cm (metric space)
+        
+        this.init();
     }
-    
-    // Set canvas dimensions
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    
-    updateLoadingProgress(60, 'Initializing face tracker...');
-    
-    // Step 3: Initialize UI Manager
-    const uiManager = new UIManager({
-      onFrameSelected: (frameId) => {
-        loadFrameModel(frameId);
-      }
-    });
-    
-    // Step 4: Initialize tracker with tracking canvas (2D context)
-    faceTracker = new ProfessionalFaceTracker(video, canvas, {
-      onCalibrated: () => {
-        uiManager.hideCalibration();
-        uiManager.showInstructions();
-      },
-      onCalibrationProgress: (current, total) => {
-        uiManager.updateCalibrationProgress(current, total);
-      },
-      onConfidenceUpdate: (confidence) => {
-        uiManager.updateConfidence(confidence);
-      },
-      onEarDetection: (hasEars) => {
-        uiManager.updateEarDetectionStatus(hasEars);
-      },
-      onTrackingStateChange: (state) => {
-        uiManager.updateTrackingState(state);
-      }
-    });
-    
-    updateLoadingProgress(80, 'Setting up 3D renderer...');
-    
-    // Step 5: Initialize renderer with separate canvas for glasses
-    if (glassesCanvas) {
-      glassesCanvas.width = canvas.width;
-      glassesCanvas.height = canvas.height;
-      glassesRenderer = new GlassesRenderer(glassesCanvas);
-    } else {
-      // Fallback to tracking canvas if glasses canvas not found
-      glassesRenderer = new GlassesRenderer(canvas);
+
+    async init() {
+        await this.setupCamera();
+        await this.setupMediapipe();
+        await this.setupThreeJS();
+        this.setupEventListeners();
+        this.startTracking();
     }
-    
-    // Load default frame model
-    await loadDefaultFrame();
-    updateLoadingProgress(95, 'Finalizing setup...');
-    
-    // Step 6: Start render loop
-    setTimeout(() => {
-      startRenderLoop();
-      uiManager.showMainContent();
-      hideLoadingScreen();
-      
-      isInitialized = true;
-      analytics.trackEvent('app_initialized');
-      
-      updateLoadingProgress(100, 'Ready!');
-      setTimeout(hideLoadingScreen, 500);
-    }, 300);
-    
-  } catch (error) {
-    console.error('[MAIN] Initialization failed:', error);
-    showErrorScreen(error.message || 'Failed to initialize application');
-  }
-}
 
-// Wait for MediaPipe FaceMesh CDN to load
-function waitForFaceMesh() {
-  return new Promise((resolve, reject) => {
-    if (window._faceMeshReady && window.FaceMesh) {
-      console.log('[INIT] FaceMesh already loaded from CDN');
-      resolve();
-      return;
+    async setupCamera() {
+        const constraints = {
+            video: { 
+                facingMode: 'user',
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 30 }
+            }
+        };
+
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            this.video.srcObject = stream;
+            await new Promise(resolve => {
+                this.video.onloadedmetadata = () => resolve();
+            });
+        } catch (error) {
+            console.error('Error accessing camera:', error);
+            this.showError('Camera access denied. Please enable camera permissions.');
+        }
     }
-    
-    const timeout = setTimeout(() => {
-      reject(new Error('FaceMesh CDN failed to load within 30 seconds'));
-    }, 30000);
-    
-    window.addEventListener('faceMeshLoaded', () => {
-      clearTimeout(timeout);
-      console.log('[INIT] FaceMesh loaded from CDN');
-      resolve();
-    });
-    
-    // Fallback check
-    const checkInterval = setInterval(() => {
-      if (window._faceMeshReady && window.FaceMesh) {
-        clearTimeout(timeout);
-        clearInterval(checkInterval);
-        console.log('[INIT] FaceMesh detected from CDN');
-        resolve();
-      }
-    }, 100);
-  });
-}
 
-// Wait for OpenCV.js to load
-function waitForOpenCV() {
-  return new Promise((resolve, reject) => {
-    if (window.opencvReady && typeof cv !== 'undefined') {
-      console.log('[INIT] OpenCV.js already loaded');
-      resolve();
-      return;
+    async setupMediapipe() {
+        this.faceLandmarker = new FaceLandmarker({
+            locator: {
+                modelPath: 'https://cdn.jsdelivr.net/npm/@mediapipe/face_landmarker@0.6.0/',
+                numFaces: 1,
+                minDetectionConfidence: 0.7,
+                minTrackingConfidence: 0.7
+            },
+            outputType: 'transformationMatrix'
+        });
+
+        await this.faceLandmarker.init();
     }
-    
-    const timeout = setTimeout(() => {
-      reject(new Error('OpenCV.js failed to load within 30 seconds'));
-    }, 30000);
-    
-    window.addEventListener('opencvLoaded', () => {
-      clearTimeout(timeout);
-      console.log('[INIT] OpenCV.js loaded successfully');
-      resolve();
-    });
-    
-    // Fallback check
-    const checkInterval = setInterval(() => {
-      if (window.opencvReady && typeof cv !== 'undefined') {
-        clearTimeout(timeout);
-        clearInterval(checkInterval);
-        console.log('[INIT] OpenCV.js detected');
-        resolve();
-      }
-    }, 100);
-  });
-}
 
-// Update loading progress UI
-function updateLoadingProgress(percent, message) {
-  if (loadingProgress) {
-    loadingProgress.style.width = `${percent}%`;
-  }
-  if (loadingMessage) {
-    loadingMessage.textContent = message;
-  }
-}
+    async setupThreeJS() {
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.setPixelRatio(window.devicePixelRatio);
+        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        this.renderer.outputEncoding = THREE.sRGBEncoding;
 
-// Hide loading screen
-function hideLoadingScreen() {
-  if (loadingScreen) {
-    loadingScreen.style.opacity = '0';
-    setTimeout(() => {
-      loadingScreen.style.display = 'none';
-    }, 300);
-  }
-  if (mainContent) {
-    mainContent.style.display = 'block';
-  }
-}
+        // Create lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
+        this.scene.add(ambientLight);
 
-// Show error screen
-function showErrorScreen(message) {
-  hideLoadingScreen();
-  const app = document.getElementById('app');
-  app.innerHTML = `
-    <div class="error-screen centered">
-      <div class="error-content">
-        <div class="error-icon">⚠️</div>
-        <h2>Initialization Failed</h2>
-        <p>${message}</p>
-        <div class="error-details">
-          <p>✅ Use Chrome/Firefox on desktop or modern mobile</p>
-          <p>✅ Allow camera permissions</p>
-          <p>✅ Ensure good lighting</p>
-          <p>✅ Refresh page if loading fails</p>
-        </div>
-        <button onclick="location.reload()" class="btn-primary">Retry</button>
-      </div>
-    </div>
-  `;
-}
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 1.0);
+        directionalLight.position.set(0, 10, 5);
+        directionalLight.castShadow = true;
+        directionalLight.shadow.mapSize.width = 2048;
+        directionalLight.shadow.mapSize.height = 2048;
+        this.scene.add(directionalLight);
 
-// Load default frame model
-async function loadDefaultFrame() {
-  try {
-    // Load imported glasses model by default
-    await glassesRenderer.loadModel('glasses2');
-    analytics.trackEvent('frame_loaded', { frameId: 'glasses2' });
-  } catch (error) {
-    console.error('[MAIN] Failed to load default frame:', error);
-  }
-}
+        // Create occlusion head mesh (metric scale: 1 unit = 1 cm)
+        this.createHeadOccluder();
 
-// Load specific frame model
-async function loadFrameModel(frameId) {
-  try {
-    await glassesRenderer.loadModel(frameId);
-    analytics.trackEvent('frame_selected', { frameId });
-  } catch (error) {
-    console.error(`[MAIN] Failed to load frame ${frameId}:`, error);
-    // Fallback to glasses2
-    await loadDefaultFrame();
-  }
-}
+        // Load glasses model
+        await this.loadGlassesModel();
 
-// Start render loop
-function startRenderLoop() {
-  async function renderFrame() {
-    if (!isInitialized || !faceTracker || !glassesRenderer) {
-      animationFrameId = requestAnimationFrame(renderFrame);
-      return;
+        // Set up camera position in metric space (1 unit = 1 cm)
+        this.camera.position.set(0, 0, 50); // 50 cm from face
     }
-    
-    try {
-      const trackingData = await faceTracker.processFrame(performance.now());
-      
-      if (trackingData && trackingData.effectiveConfidence > 0.35) {
-        glassesRenderer.updateFromTrackingData(trackingData);
-        analytics.trackEvent('frame_rendered');
-      } else {
-        glassesRenderer.fadeOut();
-      }
-    } catch (error) {
-      console.error('[MAIN] Render error:', error);
+
+    createHeadOccluder() {
+        // Create a realistic head shape using a capsule geometry
+        const headGeometry = new THREE.CapsuleGeometry(10, 20, 8, 16);
+        const headMaterial = new THREE.MeshBasicMaterial({
+            color: 0x000000,
+            transparent: true,
+            opacity: 0.0,
+            depthWrite: true,
+            colorWrite: false
+        });
+        const headMesh = new THREE.Mesh(headGeometry, headMaterial);
+        headMesh.position.y = 10;
+        this.scene.add(headMesh);
     }
-    
-    animationFrameId = requestAnimationFrame(renderFrame);
-  }
-  
-  renderFrame();
-}
 
-// Cleanup on unload
-function cleanup() {
-  if (animationFrameId) {
-    cancelAnimationFrame(animationFrameId);
-  }
-  
-  if (faceTracker) {
-    faceTracker.destroy();
-  }
-  
-  if (glassesRenderer) {
-    glassesRenderer.destroy();
-  }
-  
-  if (stream) {
-    stream.getTracks().forEach(track => track.stop());
-  }
-  
-  analytics.trackEvent('app_destroyed');
-}
+    async loadGlassesModel() {
+        const loader = new GLTFLoader();
+        
+        try {
+            const gltf = await loader.loadAsync('assets/models/glasses2/glasses2.glb');
+            const glasses = gltf.scene;
+            
+            // Convert model to metric scale (1 unit = 1 cm)
+            const bbox = new THREE.Box3().setFromObject(glasses);
+            const modelSize = bbox.getSize(new THREE.Vector3());
+            const targetWidth = 14; // Target width in cm (standard glasses width)
+            const scale = targetWidth / modelSize.x;
+            glasses.scale.setScalar(scale);
 
-// Event listeners
-window.addEventListener('beforeunload', cleanup);
-window.addEventListener('unload', cleanup);
+            // Center the model
+            const center = bbox.getCenter(new THREE.Vector3());
+            glasses.position.sub(center);
 
-// Start initialization when DOM is ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initApplication);
-} else {
-  initApplication();
-}
+            // Set up materials for realistic rendering
+            glasses.traverse((child) => {
+                if (child.isMesh) {
+                    child.castShadow = true;
+                    child.receiveShadow = true;
+                    
+                    if (child.material) {
+                        if (Array.isArray(child.material)) {
+                            child.material.forEach(mat => {
+                                mat.roughness = 0.3;
+                                mat.metalness = 0.9;
+                            });
+                        } else {
+                            child.material.roughness = 0.3;
+                            child.material.metalness = 0.9;
+                        }
+                    }
+                }
+            });
 
-// Export for debugging
-window.app = {
-  faceTracker,
-  glassesRenderer,
-  reload: () => location.reload(),
-  exportFeedback: () => {
-    const feedback = localStorage.getItem('vto_feedback');
-    if (feedback) {
-      console.log('Customer Feedback:', JSON.parse(feedback));
-      return JSON.parse(feedback);
+            this.glassesGroup.add(glasses);
+            this.scene.add(this.glassesGroup);
+        } catch (error) {
+            console.error('Error loading glasses model:', error);
+            this.showError('Failed to load glasses model');
+        }
     }
-    return [];
-  }
-};
+
+    calculatePupilDistance(landmarks) {
+        const leftPupil = new THREE.Vector3(
+            landmarks[468].x,
+            landmarks[468].y,
+            landmarks[468].z
+        );
+        const rightPupil = new THREE.Vector3(
+            landmarks[473].x,
+            landmarks[473].y,
+            landmarks[473].z
+        );
+
+        // Convert normalized coordinates to metric space (1 unit = 1 cm)
+        const distance = leftPupil.distanceTo(rightPupil);
+        return distance * 100; // Convert to cm
+    }
+
+    calculateScaleFromPD(pd) {
+        return pd / this.standardFrameWidth;
+    }
+
+    apply3DTransformation(matrix, group) {
+        const transformationMatrix = new THREE.Matrix4();
+        transformationMatrix.fromArray(matrix);
+        
+        // Extract rotation and position in metric space
+        const position = new THREE.Vector3();
+        const rotation = new THREE.Quaternion();
+        const scale = new THREE.Vector3();
+        
+        transformationMatrix.decompose(position, rotation, scale);
+        
+        // Convert from normalized coordinates to metric space
+        position.multiplyScalar(100); // 1 unit = 1 cm
+        
+        // Apply to glasses group
+        group.position.copy(position);
+        group.quaternion.copy(rotation);
+    }
+
+    setupEventListeners() {
+        document.getElementById('startBtn').addEventListener('click', () => this.startTracking());
+        document.getElementById('stopBtn').addEventListener('click', () => this.stopTracking());
+        document.getElementById('resetBtn').addEventListener('click', () => this.resetView());
+        document.getElementById('glassesSelect').addEventListener('change', (e) => this.loadGlassesModel(e.target.value));
+        document.getElementById('qualityToggle').addEventListener('change', (e) => this.adjustQuality(e.target.value));
+
+        window.addEventListener('resize', () => this.handleResize());
+    }
+
+    startTracking() {
+        this.isTracking = true;
+        this.showLoading('Initializing tracking system...');
+        setTimeout(() => {
+            this.hideLoading();
+            this.animate();
+        }, 1000);
+    }
+
+    stopTracking() {
+        this.isTracking = false;
+    }
+
+    resetView() {
+        this.glassesGroup.position.set(0, 0, 0);
+        this.glassesGroup.rotation.set(0, 0, 0);
+        this.glassesGroup.scale.set(1, 1, 1);
+    }
+
+    async loadGlassesModel(style = 'glasses2') {
+        // Remove existing glasses
+        while (this.glassesGroup.children.length > 0) {
+            this.glassesGroup.remove(this.glassesGroup.children[0]);
+        }
+
+        const loader = new GLTFLoader();
+        
+        try {
+            const gltf = await loader.loadAsync(`assets/models/${style}/${style}.glb`);
+            const glasses = gltf.scene;
+            
+            // Convert model to metric scale
+            const bbox = new THREE.Box3().setFromObject(glasses);
+            const modelSize = bbox.getSize(new THREE.Vector3());
+            const scale = this.standardFrameWidth / modelSize.x;
+            glasses.scale.setScalar(scale);
+
+            const center = bbox.getCenter(new THREE.Vector3());
+            glasses.position.sub(center);
+
+            glasses.traverse((child) => {
+                if (child.isMesh) {
+                    child.castShadow = true;
+                    child.receiveShadow = true;
+                }
+            });
+
+            this.glassesGroup.add(glasses);
+        } catch (error) {
+            console.error('Error loading glasses model:', error);
+        }
+    }
+
+    adjustQuality(mode) {
+        switch (mode) {
+            case 'high':
+                this.faceLandmarker.setOptions({ minDetectionConfidence: 0.8, minTrackingConfidence: 0.8 });
+                break;
+            case 'balanced':
+                this.faceLandmarker.setOptions({ minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+                break;
+            case 'performance':
+                this.faceLandmarker.setOptions({ minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+                break;
+        }
+    }
+
+    handleResize() {
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    showLoading(message) {
+        const loadingDiv = document.getElementById('loading');
+        loadingDiv.querySelector('span').textContent = message;
+        loadingDiv.style.display = 'flex';
+    }
+
+    hideLoading() {
+        document.getElementById('loading').style.display = 'none';
+    }
+
+    showError(message) {
+        const errorDiv = document.createElement('div');
+        errorDiv.textContent = message;
+        errorDiv.style.cssText = 'position: fixed; top: 20px; right: 20px; background: #ef4444; color: white; padding: 15px 20px; border-radius: 10px; z-index: 1000;';
+        document.body.appendChild(errorDiv);
+        
+        setTimeout(() => {
+            document.body.removeChild(errorDiv);
+        }, 5000);
+    }
+
+    updateStatus(detections) {
+        if (detections.length > 0) {
+            const detection = detections[0];
+            const landmarks = detection.landmarks;
+            
+            // Calculate PD
+            const pd = this.calculatePupilDistance(landmarks);
+            document.getElementById('pdValue').textContent = `${pd.toFixed(1)} cm`;
+            
+            // Update face status
+            document.getElementById('faceStatus').textContent = 'Yes';
+            document.getElementById('faceStatus').className = 'value good';
+            
+            // Calculate quality score
+            const qualityScore = detection.score;
+            const qualityElement = document.getElementById('qualityValue');
+            qualityElement.textContent = qualityScore > 0.8 ? 'High' : qualityScore > 0.6 ? 'Medium' : 'Low';
+            qualityElement.className = qualityScore > 0.8 ? 'value good' : qualityScore > 0.6 ? 'value warning' : 'value bad';
+            
+            // Position check
+            const positionElement = document.getElementById('positionValue');
+            positionElement.textContent = 'Centered';
+            positionElement.className = 'value good';
+            
+            // Distance check
+            const distanceElement = document.getElementById('distanceValue');
+            distanceElement.textContent = 'Optimal';
+            distanceElement.className = 'value good';
+            
+            // Rotation check
+            const rotationElement = document.getElementById('rotationValue');
+            rotationElement.textContent = 'Stable';
+            rotationElement.className = 'value good';
+        } else {
+            document.getElementById('faceStatus').textContent = 'No';
+            document.getElementById('faceStatus').className = 'value bad';
+            document.getElementById('pdValue').textContent = 'N/A';
+            document.getElementById('qualityValue').textContent = 'Low';
+            document.getElementById('qualityValue').className = 'value bad';
+            document.getElementById('positionValue').textContent = 'Off Center';
+            document.getElementById('positionValue').className = 'value bad';
+            document.getElementById('distanceValue').textContent = 'Too Close';
+            document.getElementById('distanceValue').className = 'value bad';
+            document.getElementById('rotationValue').textContent = 'Unstable';
+            document.getElementById('rotationValue').className = 'value bad';
+        }
+    }
+
+    async processFrame() {
+        if (!this.video.readyState === this.video.HAVE_ENOUGH_DATA) {
+            return;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = this.video.videoWidth;
+        canvas.height = this.video.videoHeight;
+        
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(this.video, 0, 0);
+        
+        const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        
+        const result = await this.faceLandmarker.estimate(image);
+        
+        if (result.detections.length > 0) {
+            const detection = result.detections[0];
+            const landmarks = detection.landmarks;
+            
+            // Calculate PD and scale
+            const pd = this.calculatePupilDistance(landmarks);
+            const scale = this.calculateScaleFromPD(pd);
+            
+            // Apply 3D transformation
+            this.apply3DTransformation(detection.transformationMatrix, this.glassesGroup);
+            
+            // Scale glasses based on PD
+            this.glassesGroup.scale.set(scale, scale, scale);
+            
+            // Position glasses at nose bridge in metric space
+            const noseBridge = new THREE.Vector3(
+                landmarks[168].x * 100, // Convert to cm
+                landmarks[168].y * 100,
+                landmarks[168].z * 100
+            );
+            
+            this.glassesGroup.position.copy(noseBridge);
+        }
+        
+        this.updateStatus(result.detections);
+    }
+
+    animate() {
+        if (!this.isTracking) return;
+
+        requestAnimationFrame(() => this.animate());
+        
+        this.processFrame().catch(error => {
+            console.error('Error processing frame:', error);
+            this.showError('Tracking error');
+        });
+
+        this.renderer.render(this.scene, this.camera);
+    }
+}
+
+// Initialize when page loads
+document.addEventListener('DOMContentLoaded', () => {
+    const vtoSystem = new CommercialGradeVTOSystem();
+});

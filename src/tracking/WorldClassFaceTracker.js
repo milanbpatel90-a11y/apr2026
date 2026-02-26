@@ -91,9 +91,6 @@ export class WorldClassFaceTracker {
     this.fps = 0;
     this.averageFrameTime = 0;
     this.frameTimeHistory = [];
-    
-    // Bind methods
-    this._processFrame = this._processFrame.bind(this);
   }
   
   /**

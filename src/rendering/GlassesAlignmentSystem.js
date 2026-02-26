@@ -133,6 +133,26 @@ export class GlassesAlignmentSystem {
     
     // Debug
     this.debugHelpers = [];
+    this.userAdjustments = {
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+      scale: 1
+    };
+    this.triangleCount = 0;
+    this.hasValidUVs = true;
+    this.viewportWidth = 0;
+    this.viewportHeight = 0;
+    this.viewportSize = 1000;
+    this.performanceStats = {
+      drawCalls: 0,
+      triangles: 0,
+      geometries: 0,
+      textures: 0
+    };
   }
   
   /**
@@ -166,6 +186,10 @@ export class GlassesAlignmentSystem {
     this.renderer.setSize(canvas.width, canvas.height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0);
+    
+    this.viewportWidth = canvas.width;
+    this.viewportHeight = canvas.height;
+    this.viewportSize = Math.max(canvas.width, canvas.height);
     
     // Add lighting
     this._setupLighting();
@@ -255,28 +279,65 @@ export class GlassesAlignmentSystem {
    * @param {Object} metadata 
    */
   _processLoadedModel(model, metadata) {
-    // Center model
     const box = new THREE.Box3().setFromObject(model);
-    const center = new THREE.Vector3();
-    box.getCenter(center);
-    model.position.sub(center);
-    
-    // Calculate original dimensions
     const size = new THREE.Vector3();
     box.getSize(size);
     this.modelOriginalWidth = size.x;
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    
+    let bridgeNode = null;
+    model.traverse((child) => {
+      if (!bridgeNode && child.isMesh && child.name && child.name.toLowerCase().includes('bridge')) {
+        bridgeNode = child;
+      }
+    });
+    
+    if (bridgeNode) {
+      const bridgePosition = new THREE.Vector3();
+      bridgeNode.getWorldPosition(bridgePosition);
+      model.position.sub(bridgePosition);
+    } else {
+      model.position.sub(center);
+    }
     
     // Find and store temple meshes
+    this.triangleCount = 0;
+    this.hasValidUVs = true;
+    
     model.traverse((child) => {
       if (child.isMesh) {
-        // Enable shadows
         child.castShadow = true;
         child.receiveShadow = true;
         
-        // Setup material for transparency
         if (child.material) {
           child.material.transparent = true;
           child.material.opacity = this.currentAlignment.opacity;
+          if ('metalness' in child.material) {
+            if (typeof child.material.metalness === 'number') {
+              child.material.metalness = 0.3;
+            }
+          }
+          if ('roughness' in child.material) {
+            if (typeof child.material.roughness === 'number') {
+              child.material.roughness = 0.4;
+            }
+          }
+        }
+        
+        if (child.geometry) {
+          const geometry = child.geometry;
+          if (geometry.index) {
+            this.triangleCount += geometry.index.count / 3;
+          } else if (geometry.attributes && geometry.attributes.position) {
+            this.triangleCount += geometry.attributes.position.count / 3;
+          }
+          if (geometry.attributes && geometry.attributes.position) {
+            geometry.computeVertexNormals();
+          }
+          if (!geometry.attributes || !geometry.attributes.uv) {
+            this.hasValidUVs = false;
+          }
         }
         
         // Identify temples by name
@@ -295,6 +356,13 @@ export class GlassesAlignmentSystem {
         }
       }
     });
+    
+    if (this.triangleCount > 10000) {
+      console.warn('[ALIGNMENT] Glasses model has high triangle count:', this.triangleCount);
+    }
+    if (!this.hasValidUVs) {
+      console.warn('[ALIGNMENT] Glasses model is missing UV coordinates on some meshes');
+    }
     
     // Apply metadata if provided
     if (metadata.bridgeWidth) {
@@ -358,6 +426,21 @@ export class GlassesAlignmentSystem {
     // Calculate temple angle
     const templeAngle = this._calculateTempleAngle(trackingData, anatomyData);
     this.targetAlignment.templeAngle = templeAngle;
+
+    this.targetAlignment.position.x += this.userAdjustments.offsetX;
+    this.targetAlignment.position.y += this.userAdjustments.offsetY;
+    this.targetAlignment.position.z += this.userAdjustments.offsetZ;
+    
+    const rotationOffset = new THREE.Euler(
+      THREE.MathUtils.degToRad(this.userAdjustments.rotationX),
+      THREE.MathUtils.degToRad(this.userAdjustments.rotationY),
+      THREE.MathUtils.degToRad(this.userAdjustments.rotationZ)
+    );
+    const rotationQuaternion = new THREE.Quaternion().setFromEuler(rotationOffset);
+    this.targetAlignment.rotation.multiply(rotationQuaternion);
+    
+    const scaleMultiplier = this.userAdjustments.scale;
+    this.targetAlignment.scale.multiplyScalar(scaleMultiplier);
   }
   
   /**
@@ -370,9 +453,7 @@ export class GlassesAlignmentSystem {
     const landmarks = trackingData.landmarks;
     if (!landmarks) return this.currentAlignment.position;
     
-    // Get key landmarks
-    const noseBridge = landmarks[6];   // Sellion
-    const noseTip = landmarks[1];
+    const noseBridge = landmarks[6];
     const leftEye = landmarks[33];
     const rightEye = landmarks[263];
     
@@ -380,21 +461,20 @@ export class GlassesAlignmentSystem {
       return this.currentAlignment.position;
     }
     
-    // Calculate face dimensions for scaling
     const eyeDistance = Math.hypot(
       rightEye.x - leftEye.x,
       rightEye.y - leftEye.y
     );
     
-    // Position at nose bridge
-    const x = (noseBridge.x - 0.5) * 2 * 500; // Convert to screen space
-    const y = -(noseBridge.y - 0.5) * 2 * 500;
+    const size = this.viewportSize || 1000;
+    const x = (noseBridge.x - 0.5) * size;
+    const y = -(noseBridge.y - 0.5) * size;
     
-    // Z position based on nose depth
-    const z = -noseBridge.z * 500 + this.config.defaultZOffset;
+    const zBase = this.config.defaultZOffset;
+    const zDepth = -noseBridge.z * size * 0.5;
+    const z = zBase + zDepth;
     
-    // Y offset (glasses sit slightly above sellion)
-    const yOffset = this.config.defaultYOffset * (eyeDistance * 500 / 60);
+    const yOffset = this.config.defaultYOffset * (eyeDistance * size / 60);
     
     return new THREE.Vector3(x, y + yOffset, z);
   }
@@ -463,7 +543,7 @@ export class GlassesAlignmentSystem {
         faceWidth = Math.hypot(
           rightFace.x - leftFace.x,
           rightFace.y - leftFace.y
-        ) * 500; // Convert to mm approximation
+        ) * 500;
       }
     }
     
@@ -645,6 +725,16 @@ export class GlassesAlignmentSystem {
     if (!this.renderer || !this.scene || !this.camera) return;
     
     this.renderer.render(this.scene, this.camera);
+    
+    const info = this.renderer.info;
+    this.performanceStats.drawCalls = info.render.calls;
+    this.performanceStats.triangles = info.render.triangles;
+    this.performanceStats.geometries = info.memory.geometries;
+    this.performanceStats.textures = info.memory.textures;
+  }
+  
+  getPerformanceStats() {
+    return { ...this.performanceStats };
   }
   
   /**
@@ -665,6 +755,9 @@ export class GlassesAlignmentSystem {
     this.camera.updateProjectionMatrix();
     
     this.renderer.setSize(width, height);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    this.viewportSize = Math.max(width, height);
   }
   
   /**
@@ -688,6 +781,10 @@ export class GlassesAlignmentSystem {
    */
   setConfig(config) {
     Object.assign(this.config, config);
+  }
+  
+  setUserAdjustments(adjustments) {
+    this.userAdjustments = { ...this.userAdjustments, ...adjustments };
   }
   
   /**
