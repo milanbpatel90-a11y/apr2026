@@ -20,7 +20,14 @@ export class PoseStabilizer {
         this.initialized = false;
         
         // Configuration
-        this.predictionFactor = 0.6; // Tune for lag compensation
+        // Keep prediction modest. High values cause visible "floating" on fast head motion.
+        this.predictionFactor = 0.08;
+    }
+
+    reset() {
+        this.initialized = false;
+        this.velocity.set(0, 0, 0);
+        this.lastPosition.set(0, 0, 0);
     }
 
     /**
@@ -59,7 +66,7 @@ export class PoseStabilizer {
         // 4. Motion Prediction / Velocity Compensation
         // Calculates delta movement to "guess" where head will be next frame
         this.velocity.subVectors(this.position, this.lastPosition);
-        // Apply prediction
+        // Apply mild prediction only; this reduces lag without overshooting the face anchor.
         this.position.addScaledVector(this.velocity, this.predictionFactor);
         
         // Update history
